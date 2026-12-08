@@ -442,6 +442,49 @@ TEST(Clipper2Tests, TestUnionKeepsHoleBetweenTouchingContours) // #17
   EXPECT_NE(Clipper2Lib::IsPositive(solution[0]), Clipper2Lib::IsPositive(solution[1]));
 }
 
+TEST(Clipper2Tests, TestUnionKeepsHoleBesideRemoteCrossing) // PolyClipping/Clipper2#24
+{
+  // the remote triangles cross at a point that rounds to MAX_COORD + 1. The hole of
+  // TestUnionKeepsHoleBetweenTouchingContours was discarded because the ring through that point was out of range,
+  // though it lies nowhere near the hole.
+  const int64_t x = Clipper2Lib::MAX_COORD - 16;
+  Clipper2Lib::Paths64 subject = { Clipper2Lib::MakePath({ 9035040,-1518829, 8467159,-916142, 3130000,0,
+    3351655,4512897, 2983653,4903454, -4290000,1480000, 2860000,-7470000 }),
+    Clipper2Lib::MakePath(std::vector<int64_t>{ x - 127,-1000, x,1000, x - 4096,1000 }) };
+  Clipper2Lib::Paths64 clip = { Clipper2Lib::MakePath({ 6864912,5923282, -155381,8234882, 9645694,-2166911 }),
+    Clipper2Lib::MakePath(std::vector<int64_t>{ x,-900, x - 120,1100, x - 1024,1100 }) };
+  const Clipper2Lib::Point64 notch(4982938, 1198918);
+
+  Clipper2Lib::Clipper64 clipper;
+  clipper.AddSubject(subject);
+  clipper.AddClip(clip);
+  Clipper2Lib::Paths64 solution;
+  clipper.Execute(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::NonZero, solution);
+  int rings = 0, winding = 0;
+
+  for (const Clipper2Lib::Path64& path : solution)
+  {
+    if (Clipper2Lib::PointInPolygon(notch, path) != Clipper2Lib::PointInPolygonResult::IsInside) continue;
+
+    ++rings;
+    winding += Clipper2Lib::IsPositive(path) ? 1 : -1;
+  }
+
+  EXPECT_EQ(rings, 2);
+  EXPECT_EQ(winding, 0);
+
+  Clipper2Lib::PolyTree64 tree;
+  Clipper2Lib::Paths64 open;
+  clipper.Execute(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::NonZero, tree, open);
+  int holes = 0;
+
+  for (const auto& outer : tree)
+    for (const auto& hole : *outer)
+      holes += Clipper2Lib::PointInPolygon(notch, hole->Polygon()) == Clipper2Lib::PointInPolygonResult::IsInside;
+
+  EXPECT_EQ(holes, 1);
+}
+
 TEST(Clipper2Tests, TestDifferenceKeepsCornerWhereRingsJoin)
 {
   // the edges into 10,6 bound one filled region but belonged to different output rings when they were joined near

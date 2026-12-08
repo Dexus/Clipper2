@@ -2045,6 +2045,20 @@ namespace Clipper2Lib {
       if (ring == twist || ring->is_open || !IsValidClosedPath(ring->pts)) continue;
 
       OutPt* op = ring->pts;
+      int64_t ring_left = op->pt.x, ring_right = op->pt.x, ring_top = op->pt.y, ring_bottom = op->pt.y;
+
+      for (OutPt* op2 = op->next; op2 != op; op2 = op2->next)
+      {
+        ring_left = std::min(ring_left, op2->pt.x);
+        ring_right = std::max(ring_right, op2->pt.x);
+        ring_top = std::min(ring_top, op2->pt.y);
+        ring_bottom = std::max(ring_bottom, op2->pt.y);
+      }
+
+      // a ring clear of the loop's bounds can't wind around q or enter the loop, so it's skipped before its range
+      // is checked, which a crossing far away may have rounded beyond
+      if (ring_right < left || ring_left > right || ring_bottom < top || ring_top > bottom) continue;
+
       int twist_wind = 0;
 
       do
