@@ -863,6 +863,83 @@ namespace Clipper2Lib {
     vertexLists.emplace_back(allVertices);
   }
 
+  // A container attached again lends the same vertices to more local minima, but the sweep tells edges apart by
+  // their vertices. The stable sort keeps the local minima at one point in the order they were added, so grouped by
+  // vertex, the k-th of them at a vertex belongs to the k-th attach of its path, and each attach after the first gets
+  // its own copy of the path.
+  static void CopyRepeatedVertices(LocalMinimaList& locMinList, std::vector<Vertex*>& vertexLists)
+  {
+    using Repeat = std::pair<const Vertex*, size_t>;
+    // vertices of different arrays have no built-in order, but std::less gives them one
+    const std::less<const Vertex*> before{};
+    const auto by_vertex = [&before](const Repeat& a, const Repeat& b)
+    { return before(a.first, b.first) || (a.first == b.first && a.second < b.second); };
+    // each local minimum at a point where one vertex holds several, by vertex and then in their order
+    std::vector<Repeat> repeats;
+    std::vector<const Vertex*> run;
+
+    for (size_t i = 0, j; i < locMinList.size(); i = j)
+    {
+      for (j = i + 1; j < locMinList.size() && locMinList[j].vertex->pt == locMinList[i].vertex->pt; ++j) {}
+      if (j - i < 2) continue;
+
+      run.clear();
+      for (size_t k = i; k < j; ++k) run.push_back(locMinList[k].vertex);
+      std::sort(run.begin(), run.end(), before);
+      if (std::adjacent_find(run.begin(), run.end()) == run.end()) continue;
+
+      for (size_t k = i; k < j; ++k) repeats.emplace_back(locMinList[k].vertex, k);
+    }
+
+    if (repeats.empty()) return;
+
+    std::sort(repeats.begin(), repeats.end(), by_vertex);
+
+    for (size_t lo = 0, hi; lo < repeats.size(); lo = hi)
+    {
+      const Vertex* first = repeats[lo].first;
+      for (hi = lo + 1; hi < repeats.size() && repeats[hi].first == first; ++hi) {}
+
+      for (size_t k = 1; k < hi - lo; ++k)
+      {
+        // the path may already be copied for this attach from another of its local minima
+        if (locMinList[repeats[lo + k].second].vertex != first) continue;
+
+        size_t cnt = 1;
+        for (const Vertex* v = first->next; v != first; v = v->next) ++cnt;
+
+        // a copy is whole and owned before any local minimum moves to it, and all of them move at once, so a failure
+        // leaves each path whole, copied or not
+        std::unique_ptr<Vertex[]> copies(new Vertex[cnt]);
+        const Vertex* v = first;
+
+        for (size_t j = 0; j < cnt; ++j, v = v->next)
+        {
+          copies[j].pt = v->pt;
+          copies[j].flags = v->flags;
+          copies[j].next = j + 1 < cnt ? &copies[j + 1] : &copies[0];
+          copies[j].prev = j > 0 ? &copies[j - 1] : &copies[cnt - 1];
+        }
+
+        Vertex* copy = copies.get();
+        vertexLists.push_back(copy);
+        copies.release();
+        v = first;
+
+        for (size_t j = 0; j < cnt; ++j, v = v->next)
+        {
+          if ((v->flags & VertexFlags::LocalMin) == VertexFlags::Empty) continue;
+
+          const size_t at = static_cast<size_t>(
+            std::lower_bound(repeats.begin(), repeats.end(), Repeat(v, 0), by_vertex) - repeats.begin()) + k;
+
+          if (at < repeats.size() && repeats[at].first == v && locMinList[repeats[at].second].vertex == v)
+            locMinList[repeats[at].second].vertex = &copy[j];
+        }
+      }
+    }
+  }
+
   //------------------------------------------------------------------------------
   // ReuseableDataContainer64 methods ...
   //------------------------------------------------------------------------------
@@ -969,6 +1046,7 @@ namespace Clipper2Lib {
     if (!minima_list_sorted_)
     {
       std::stable_sort(minima_list_.begin(), minima_list_.end(), LocMinSorter()); //#594
+      CopyRepeatedVertices(minima_list_, vertex_lists_);
       minima_list_sorted_ = true;
     }
     // the local minima aren't added to scanline_list_ since they're already
@@ -1047,11 +1125,11 @@ namespace Clipper2Lib {
     succeeded_ = false;
     minima_list_sorted_ = false;
 
-    for (const LocalMinima& lm : reuseable_data.minima_list_)
-    {
-      minima_list_.push_back(lm);
-      has_open_paths_ = has_open_paths_ || lm.is_open;
-    }
+    // in one insert, which has no effect if it fails, so a path's local minima are all attached or none are
+    const LocalMinimaList& minima = reuseable_data.minima_list_;
+    minima_list_.insert(minima_list_.end(), minima.begin(), minima.end());
+    has_open_paths_ = has_open_paths_ ||
+      std::any_of(minima.begin(), minima.end(), [](const LocalMinima& lm) { return lm.is_open; });
   }
 
   void ClipperBase::InsertScanline(int64_t y)
